@@ -2993,9 +2993,18 @@ function sc_promemoria_giro($prova = false) {
     $durata = SC_ANTEPRIMA_MINUTI * MINUTE_IN_SECONDS;
     $elenco = [];
     $fatte = 0;
+    // 29/11/2026: chi ha chiesto un'anteprima più recente con la stessa email non riceve promemoria su quella vecchia
+    // (è successo: un cliente ha ricompilato il modulo e avrebbe ricevuto il link di un sito diverso da quello che stava guardando)
+    $ultima = [];
+    foreach ($tutte as $a) {
+        if (!empty($a['prova_di']) || !is_email($a['dati']['email'] ?? '')) continue;
+        $k = sc_recupero_chiave_email($a['dati']['email']);
+        $ultima[$k] = max($ultima[$k] ?? 0, (int) ($a['creata'] ?? 0));
+    }
     foreach ($tutte as $codice => $a) {
         $d = $a['dati'] ?? [];
         if (($a['stato'] ?? '') !== 'pronta' || (int) ($a['versione'] ?? 0) < 1 || !empty($a['vuole_pagare']) || !empty($a['prova_di'])) continue;
+        if (is_email($d['email'] ?? '') && (int) ($a['creata'] ?? 0) < ($ultima[sc_recupero_chiave_email($d['email'])] ?? 0)) continue;
         $scade = (int) ($a['scade'] ?? 0);
         if ($scade <= $ora || max((int) ($a['creata'] ?? 0), (int) ($a['rifatta'] ?? 0)) <= $dal) continue;   // 29/11/2026: vale anche per un sito rifatto e rimandato
         if (!empty($tracce[$codice]['viste'])) continue;   // l'ha aperta: non serve più
