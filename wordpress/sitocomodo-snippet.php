@@ -1875,6 +1875,9 @@ function sc_anteprima_payload($a, $richiesta = '') {
         $p[$k] = '';
     }
     $p['modello_ai'] = (string) ($a['modello_ai'] ?? '');   // solo per le copie di prova: quale modello la costruisce
+    // 29/11/2026 (ok di Giuseppe): ogni anteprima è disegnata da zero per quell'attività, non più con i cinque modelli.
+    // Per tornare ai modelli: opzione sc_disegno = «modelli».
+    $p['disegno'] = get_option('sc_disegno', 'su-misura') === 'su-misura' ? 'su-misura' : '';
     $p['file'] = [];
     if ($richiesta === '') {
         foreach (($d['file'] ?? []) as $f) {
@@ -1942,13 +1945,20 @@ function sc_anteprima_avvisa_giuseppe($a, $oggetto, $righe_extra = []) {
     wp_mail(SC_DESTINATARIO, $oggetto . ' — ' . ($d['nome'] ?? ''), implode("\n", $righe), $h);
 }
 
-function sc_anteprima_email_cliente($a, $modifica) {
+function sc_anteprima_email_cliente($a, $modifica, $rifatta = false) {
     if (!empty($a['prova_di'])) return 'copia di prova: nessuna email al cliente';
     if (get_option('sc_email_cliente', '') !== '1') return 'email ai clienti spente';
     $d = $a['dati'] ?? [];
     if (!is_email($d['email'] ?? '')) return 'email non valida';
     $nome = (string) ($d['nome'] ?? 'la tua attività');
     $link = sc_anteprima_url($a['codice']);
+    if ($rifatta && !$modifica) {   // sito ridisegnato da noi e rimandato: testo approvato da Giuseppe il 29/11/2026
+        $righe = ['Buongiorno,', '', 'abbiamo rifatto da capo il sito di ' . $nome . ', disegnato apposta per la tua attività. Lo vedi qui:', $link, '',
+                  'Resta visibile per ' . sc_anteprima_durata() . '. Se vuoi cambiare qualcosa, premi «Modifica» sulla pagina e scrivici cosa.',
+                  'Se ti piace, scegli il dominio e lo mettiamo online a 99 € IVA inclusa, una volta sola.', '', 'Il team di SitoComodo'];
+        return wp_mail($d['email'], 'Abbiamo ridisegnato il sito di ' . $nome, implode("\n", $righe),
+                       ['Content-Type: text/plain; charset=UTF-8', 'Reply-To: ' . SC_DESTINATARIO]) ? 'sì (sito ridisegnato)' : 'non partita';
+    }
     $righe = $modifica
         ? ['Buongiorno,', '', 'abbiamo fatto la modifica che hai chiesto. La nuova anteprima del sito di ' . $nome . ' è qui:', $link, '',
            'Resta visibile per ' . sc_anteprima_durata() . '. Se ti piace, scegli il dominio e lo mettiamo online a 99 € IVA inclusa, una volta sola.']
@@ -2091,6 +2101,9 @@ add_action('rest_api_init', function () {
             @rename($nuova, $dir);
             sc_rimuovi_cartella($vecchia);
             $tutte = sc_anteprime_leggi();
+            // un sito nuovo su un'anteprima che ne aveva già uno, senza che il cliente abbia chiesto modifiche: l'abbiamo rifatto noi
+            $rifatta = !$modifica && (int) $tutte[$c]['versione'] >= 1;
+            if ($rifatta) $tutte[$c]['rifatta'] = time();
             $tutte[$c]['stato'] = 'pronta';
             $tutte[$c]['versione'] = (int) $tutte[$c]['versione'] + 1;
             $tutte[$c]['pronta'] = time();
@@ -2102,9 +2115,9 @@ add_action('rest_api_init', function () {
                     $tutte[$c]['modifiche'][$k]['non_fatto'] = $testo('non_fatto');
                 }
             }
-            $tutte[$c]['email_cliente'] = sc_anteprima_email_cliente($tutte[$c], $modifica);
+            $tutte[$c]['email_cliente'] = sc_anteprima_email_cliente($tutte[$c], $modifica, $rifatta);
             sc_anteprime_scrivi($tutte);
-            sc_anteprima_avvisa_giuseppe($tutte[$c], $modifica ? 'Modifica fatta all\'anteprima' : 'Nuova anteprima pronta (cliente da seguire)',
+            sc_anteprima_avvisa_giuseppe($tutte[$c], $modifica ? 'Modifica fatta all\'anteprima' : ($rifatta ? 'Sito ridisegnato rimandato al cliente' : 'Nuova anteprima pronta (cliente da seguire)'),
                 array_filter([$modifica ? 'Fatto: ' . $testo('fatto') : '', $modifica && $testo('non_fatto') !== '' ? 'Non fatto: ' . $testo('non_fatto') : '',
                               $testo('note') !== '' ? 'Note della fabbrica: ' . $testo('note') : '',
                               'Email al cliente: ' . $tutte[$c]['email_cliente']]));
@@ -2396,7 +2409,8 @@ function sc_traccia_righe($a, $x, $ordini, $gettoni, $dal) {
     $durata = function ($s) { $s = (int) $s; return $s < 60 ? $s . ' s' : floor($s / 60) . ' min' . ($s % 60 ? ' ' . ($s % 60) . ' s' : ''); };
     $r = [];
     $pronta = (int) ($a['versione'] ?? 0) > 0;
-    if (empty($x['viste']) && (int) ($a['creata'] ?? 0) < $dal) {   // nata prima che cominciassimo a registrare: non sappiamo se l'ha aperta
+    if (!empty($a['rifatta'])) $r[] = '<small>Sito ridisegnato da noi e rimandato il ' . esc_html($q($a['rifatta'])) . '</small>';
+    if (empty($x['viste']) && max((int) ($a['creata'] ?? 0), (int) ($a['rifatta'] ?? 0)) < $dal) {   // nata prima che cominciassimo a registrare: non sappiamo se l'ha aperta
         $r[] = '<span style="color:#6B7280">Aperture non registrate (anteprima di prima del ' . esc_html(wp_date('d/m', $dal)) . ')</span>';
     } elseif (!empty($x['viste'])) {
         $pagine = array_keys((array) ($x['pagine'] ?? []));
@@ -2983,7 +2997,7 @@ function sc_promemoria_giro($prova = false) {
         $d = $a['dati'] ?? [];
         if (($a['stato'] ?? '') !== 'pronta' || (int) ($a['versione'] ?? 0) < 1 || !empty($a['vuole_pagare']) || !empty($a['prova_di'])) continue;
         $scade = (int) ($a['scade'] ?? 0);
-        if ($scade <= $ora || (int) ($a['creata'] ?? 0) <= $dal) continue;
+        if ($scade <= $ora || max((int) ($a['creata'] ?? 0), (int) ($a['rifatta'] ?? 0)) <= $dal) continue;   // 29/11/2026: vale anche per un sito rifatto e rimandato
         if (!empty($tracce[$codice]['viste'])) continue;   // l'ha aperta: non serve più
         if (!sc_recupero_sembra_vero($d) || isset($no[sc_recupero_chiave_email($d['email'])])) continue;
         $inviati = array_values(array_map('intval', (array) ($p[$codice]['inviati'] ?? [])));
